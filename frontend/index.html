@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ASVITAE · Licitaciones IA</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Ir al contenido</a>
+  <aside class="sidebar">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">A</span>
+      <span><strong>ASVITAE</strong><small>LICITACIONES IA</small></span>
+    </a>
+    <nav aria-label="Navegación principal">
+      <a href="#inicio" aria-current="page"><span aria-hidden="true">⌂</span> Inicio</a>
+      <a href="#licitaciones"><span aria-hidden="true">☷</span> Licitaciones</a>
+      <a href="#adjudicaciones"><span aria-hidden="true">✓</span> Adjudicaciones</a>
+    </nav>
+    <div class="sidebar-foot">ASVITAE Tecnologías S.L.<span>Instalación local · V0.1</span></div>
+  </aside>
+  <main id="main">
+    <header class="topbar">
+      <span>Contratación pública</span>
+      <a href="https://contrataciondelestado.es/wps/portal/DatosAbiertos" target="_blank" rel="noopener noreferrer">Datos abiertos PLACSP ↗</a>
+    </header>
+    <section class="workspace" aria-labelledby="heading">
+      <div class="intro">
+        <div>
+          <h1 id="heading">Radar de contratación</h1>
+          <p>Expedientes y adjudicaciones de alumbrado e iluminación.</p>
+        </div>
+        <button id="refresh" class="button secondary" type="button">Actualizar vista</button>
+      </div>
+      <div class="stats" aria-label="Indicadores de la base local">
+        <a href="#licitaciones/todas" class="metric">
+          <span>Expedientes importados</span><strong id="metric-total">—</strong>
+        </a>
+        <a href="#licitaciones" class="metric">
+          <span>Relacionados con iluminación</span><strong id="metric-lighting">—</strong>
+        </a>
+        <a href="#licitaciones/abiertas" class="metric highlight">
+          <span>Iluminación en plazo</span><strong id="metric-open">—</strong>
+        </a>
+        <a href="#adjudicaciones" class="metric">
+          <span>Iluminación con adjudicatario</span><strong id="metric-awarded">—</strong>
+        </a>
+      </div>
+      <div class="notice" id="coverage" role="status">Consultando la cobertura de la base local…</div>
+      <section class="panel" aria-labelledby="list-heading">
+        <div class="panel-head"><h2 id="list-heading">Explorar expedientes</h2></div>
+        <form id="filters">
+          <div class="search">
+            <label for="q">Buscar por texto, organismo o expediente</label>
+            <div class="query-row">
+              <input id="q" name="q" type="search" maxlength="160" placeholder="Ej. alumbrado público, farolas, telegestión">
+              <button class="button primary" type="submit">Buscar</button>
+            </div>
+          </div>
+          <div class="toggles">
+            <label><input id="lighting" name="lighting" type="checkbox" checked> Solo iluminación</label>
+            <label><input id="open" name="open" type="checkbox"> Solo en plazo</label>
+          </div>
+          <details class="advanced">
+            <summary>Filtros avanzados</summary>
+            <div class="fields">
+              <label>Organismo<input name="buyer" maxlength="160"></label>
+              <label>Municipio<input name="location" maxlength="160"></label>
+              <label>Ubicación publicada<input name="region_name" maxlength="160"></label>
+              <label>Código NUTS<input name="nuts" maxlength="8"></label>
+              <label>Código CPV<input name="cpv" maxlength="10" inputmode="numeric"></label>
+              <label>Tipo de contrato
+                <select name="contract_type"><option value="">Todos</option><option value="1">Suministros</option><option value="2">Servicios</option><option value="3">Obras</option></select>
+              </label>
+              <label>Estado publicado
+                <select name="status"><option value="">Todos</option><option value="PRE">Anuncio previo</option><option value="PUB">Publicada</option><option value="EV">Evaluación</option><option value="ADJ">Adjudicada</option><option value="RES">Resuelta</option><option value="ANUL">Anulada</option></select>
+              </label>
+              <label>Código de procedimiento<input name="procedure" maxlength="12"></label>
+              <label>Desde (€ sin IVA)<input name="min" maxlength="17" inputmode="decimal"></label>
+              <label>Hasta (€ sin IVA)<input name="max" maxlength="17" inputmode="decimal"></label>
+            </div>
+            <button type="submit" class="button secondary">Aplicar filtros</button>
+          </details>
+        </form>
+        <p id="result-status" class="result-status" role="status">Cargando expedientes…</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Expediente</th><th scope="col">Organismo</th><th scope="col">Estado</th><th scope="col">Sin IVA</th><th scope="col">Presentación de ofertas</th></tr></thead>
+            <tbody id="results"></tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <button type="button" class="button secondary" id="prev" disabled>Anterior</button>
+          <span id="page-label"></span>
+          <button type="button" class="button secondary" id="next" disabled>Siguiente</button>
+        </div>
+      </section>
+    </section>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="dialog-head"><h2 id="detail-title">Expediente</h2><button id="close" type="button" class="button secondary">Cerrar</button></div>
+    <div id="detail-content" aria-live="polite"></div>
+  </dialog>
+</body>
+</html>
