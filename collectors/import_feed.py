@@ -2,7 +2,7 @@ import gzip
 import time
 import urllib.request
 
-from backend.db import connect, now, store
+from backend.db import connect, now, store, store_withdrawals
 from collectors.placsp import FEED_URL, parse_feed, parse_sample, trusted_url
 
 
@@ -69,11 +69,9 @@ def run(path, maximum, *, sample_size=None, get=fetch, pause=time.sleep, report=
                 rows, withdrawals, next_page, rejected = parse_feed(get(page_url), page_url)
             retrieved = now()
             with connect(path) as database:
+                database.execute("BEGIN IMMEDIATE")
+                store_withdrawals(database, withdrawals, page_url, retrieved)
                 store(database, rows, page_url, retrieved)
-                database.executemany("""
-                    INSERT INTO tender_withdrawal (entry_id, updated, source_url, retrieved)
-                    VALUES (?, ?, ?, ?) ON CONFLICT (entry_id, updated) DO NOTHING
-                """, [(entry_id, updated, page_url, retrieved) for entry_id, updated in withdrawals])
                 database.execute("""
                     UPDATE import_run SET pages=pages+1, entries=entries+?, skipped=skipped+?, next_page=?
                     WHERE id=?

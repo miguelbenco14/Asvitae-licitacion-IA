@@ -1,11 +1,11 @@
 import json
 import re
 import socket
-from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from backend import db
+from backend import alerts, commercial, db, directory, search, statistics
+from backend.search import parse_filters
 
 
 STATIC = {
@@ -13,43 +13,11 @@ STATIC = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
-TEXT_FILTERS = ("q", "buyer", "location", "contract_type", "procedure", "region_name", "nuts", "status", "cpv")
-BOOL_FILTERS = {"lighting": True, "open": False, "awarded": False}
-
-
-def parse_filters(query):
-    supplied = parse_qs(query, keep_blank_values=True, max_num_fields=20)
-    if any(len(values) != 1 for values in supplied.values()):
-        raise ValueError("Hay parámetros repetidos")
-    values = {key: items[0].strip() for key, items in supplied.items()}
-    if values.keys() - {*TEXT_FILTERS, *BOOL_FILTERS, "page", "min", "max"}:
-        raise ValueError("Filtro desconocido")
-    if any(len(item) > 160 for item in values.values()):
-        raise ValueError("Un filtro supera los 160 caracteres")
-    result = {key: values.get(key, "") for key in TEXT_FILTERS}
-    for key, default in BOOL_FILTERS.items():
-        raw = values.get(key, str(int(default)))
-        if raw not in ("0", "1"):
-            raise ValueError("Se esperaba un filtro de tipo sí/no")
-        result[key] = raw == "1"
-    if result["cpv"] and not re.fullmatch(r"[0-9]{2,8}(?:-[0-9])?", result["cpv"]):
-        raise ValueError("Usa un código CPV o un prefijo de 2 a 8 cifras")
-    page = values.get("page", "1")
-    if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
-        raise ValueError("Página fuera de rango")
-    result["page"] = int(page)
-    for bound in ("min", "max"):
-        raw = values.get(bound, "").replace(",", ".")
-        if raw and not re.fullmatch(r"[0-9]{1,14}(?:\.[0-9]{1,2})?", raw):
-            raise ValueError("El presupuesto debe ser un importe positivo en euros")
-        result[bound] = int(Decimal(raw) * 100) if raw else None
-    if result["min"] is not None and result["max"] is not None and result["min"] > result["max"]:
-        raise ValueError("El mínimo supera el máximo")
-    return result
+RESOURCE_ID = r"([1-9][0-9]{0,17})"
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "ASVITAE/0.1"
+    server_version = "ASVITAE/0.2"
     sys_version = ""
 
     def setup(self):
@@ -75,12 +43,29 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, payload, status=200):
         self.reply(json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8", status)
 
-    def do_GET(self):
-        if self.headers.get_all("Host") != [f"127.0.0.1:{self.server.server_port}"]:
+    def local_request(self, write=False):
+        authority = f"127.0.0.1:{self.server.server_port}"
+        if self.headers.get_all("Host") != [authority]:
             self.send_json({"error": "Usa la dirección local indicada en la terminal"}, 403)
-            return
+            return False
         if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
             self.send_json({"error": "Solo se permite el acceso desde la aplicación local"}, 403)
+            return False
+        if write and self.headers.get_all("Origin") != [f"http://{authority}"]:
+            self.send_json({"error": "Las modificaciones requieren el origen de la aplicación local"}, 403)
+            return False
+        return True
+
+    def json_body(self):
+        if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
+            raise ValueError("Se esperaba una solicitud JSON")
+        lengths = self.headers.get_all("Content-Length")
+        if not lengths or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,3}", lengths[0]):
+            raise ValueError("El cuerpo de la solicitud supera el tamaño permitido")
+        return json.loads(self.rfile.read(int(lengths[0])).decode("utf-8"))
+
+    def do_GET(self):
+        if not self.local_request():
             return
         try:
             url = urlsplit(self.path)
@@ -96,7 +81,36 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/tenders":
                 self.send_json(db.listing(self.server.database, parse_filters(url.query)))
                 return
-            match = re.fullmatch(r"/api/tenders/([1-9][0-9]{0,17})", url.path)
+            if url.path == "/api/search-options":
+                self.send_json({**search.catalog(), "alert_kinds": alerts.KINDS,
+                                "commercial_states": commercial.STATES, "commercial_kinds": commercial.KINDS})
+                return
+            if url.path == "/api/saved-searches":
+                self.send_json(db.saved_searches(self.server.database))
+                return
+            if url.path == "/api/alerts":
+                params = parse_qs(url.query, keep_blank_values=True, max_num_fields=2)
+                if params and params not in ({"unread": ["1"]}, {"unread": ["0"]}):
+                    raise ValueError("Filtro de alertas desconocido")
+                self.send_json(db.notifications(self.server.database, params.get("unread") == ["1"]))
+                return
+            match = re.fullmatch(r"/api/directory/(companies|buyers)", url.path)
+            if match:
+                self.send_json(directory.page(self.server.database, match[1], url.query))
+                return
+            if url.path == "/api/commercial":
+                self.send_json(commercial.listing(self.server.database, url.query))
+                return
+            if url.path == "/api/statistics":
+                self.send_json(statistics.overview(self.server.database, url.query))
+                return
+            match = re.fullmatch(r"/api/commercial/" + RESOURCE_ID, url.path)
+            if match:
+                item = commercial.detail(self.server.database, int(match[1]))
+                if item is not None:
+                    self.send_json(item)
+                    return
+            match = re.fullmatch(r"/api/tenders/" + RESOURCE_ID, url.path)
             if match:
                 item = db.detail(self.server.database, int(match[1]))
                 if item is not None:
@@ -107,6 +121,56 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(error)}, 400)
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
             return
+
+    def do_POST(self):
+        if not self.local_request(write=True):
+            return
+        database = self.server.database
+        try:
+            match = re.fullmatch(r"/api/saved-searches/" + RESOURCE_ID, self.path)
+            if self.path == "/api/saved-searches" or match:
+                search_id = db.save_search(database, self.json_body(), int(match[1]) if match else None)
+                if search_id:
+                    self.send_json({"id": search_id}, 200 if match else 201)
+                    return
+            alert = re.fullmatch(r"/api/alerts/" + RESOURCE_ID + r"/read", self.path)
+            if alert and db.read_alert(database, int(alert[1])):
+                self.send_json({"read": True})
+                return
+            if self.path == "/api/commercial":
+                created = commercial.create(database, self.json_body())
+                if created:
+                    record_id, inserted = created
+                    self.send_json({"id": record_id}, 201 if inserted else 200)
+                    return
+            record = re.fullmatch(r"/api/commercial/" + RESOURCE_ID, self.path)
+            if record and commercial.update(database, int(record[1]), self.json_body()):
+                self.send_json({"updated": True})
+                return
+            tasks = re.fullmatch(r"/api/commercial/" + RESOURCE_ID + r"/tasks", self.path)
+            if tasks:
+                task_id = commercial.add_task(database, int(tasks[1]), self.json_body())
+                if task_id:
+                    self.send_json({"id": task_id}, 201)
+                    return
+            task = re.fullmatch(r"/api/commercial/" + RESOURCE_ID + r"/tasks/" + RESOURCE_ID, self.path)
+            if task and commercial.set_task(database, int(task[1]), int(task[2]), self.json_body()):
+                self.send_json({"updated": True})
+                return
+            self.send_json({"error": "Recurso no encontrado"}, 404)
+        except ValueError as error:
+            self.send_json({"error": str(error)}, 400)
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            return
+
+    def do_DELETE(self):
+        if not self.local_request(write=True):
+            return
+        match = re.fullmatch(r"/api/saved-searches/" + RESOURCE_ID, self.path)
+        if match and db.delete_search(self.server.database, int(match[1])):
+            self.send_json({"deleted": True})
+        else:
+            self.send_json({"error": "Recurso no encontrado"}, 404)
 
 
 def serve(database, port):

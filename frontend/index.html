@@ -18,8 +18,14 @@
       <a href="#inicio" aria-current="page"><span aria-hidden="true">⌂</span> Inicio</a>
       <a href="#licitaciones"><span aria-hidden="true">☷</span> Licitaciones</a>
       <a href="#adjudicaciones"><span aria-hidden="true">✓</span> Adjudicaciones</a>
+      <a href="#empresas"><span aria-hidden="true">▦</span> Empresas</a>
+      <a href="#organismos"><span aria-hidden="true">◇</span> Organismos</a>
+      <a href="#oportunidades"><span aria-hidden="true">↗</span> Oportunidades</a>
+      <a href="#seguimiento"><span aria-hidden="true">▤</span> Seguimiento</a>
+      <a href="#estadisticas"><span aria-hidden="true">▥</span> Estadísticas</a>
+      <a href="#alertas" id="alerts-link"><span aria-hidden="true">◉</span> Alertas</a>
     </nav>
-    <div class="sidebar-foot">ASVITAE Tecnologías S.L.<span>Instalación local · V0.1</span></div>
+    <div class="sidebar-foot">ASVITAE Tecnologías S.L.<span>Instalación local · V0.2</span></div>
   </aside>
   <main id="main">
     <header class="topbar">
@@ -30,7 +36,7 @@
       <div class="intro">
         <div>
           <h1 id="heading">Radar de contratación</h1>
-          <p>Expedientes y adjudicaciones de alumbrado e iluminación.</p>
+          <p id="subtitle">Expedientes y adjudicaciones de alumbrado e iluminación.</p>
         </div>
         <button id="refresh" class="button secondary" type="button">Actualizar vista</button>
       </div>
@@ -49,7 +55,7 @@
         </a>
       </div>
       <div class="notice" id="coverage" role="status">Consultando la cobertura de la base local…</div>
-      <section class="panel" aria-labelledby="list-heading">
+      <section id="tender-panel" class="panel" aria-labelledby="list-heading">
         <div class="panel-head"><h2 id="list-heading">Explorar expedientes</h2></div>
         <form id="filters">
           <div class="search">
@@ -62,12 +68,17 @@
           <div class="toggles">
             <label><input id="lighting" name="lighting" type="checkbox" checked> Solo iluminación</label>
             <label><input id="open" name="open" type="checkbox"> Solo en plazo</label>
+            <label><input name="awarded" type="checkbox"> Con adjudicatario</label>
+            <label><input name="synonyms" type="checkbox" checked> Incluir sinónimos</label>
           </div>
           <details class="advanced">
             <summary>Filtros avanzados</summary>
             <div class="fields">
               <label>Organismo<input name="buyer" maxlength="160"></label>
+              <label>Adjudicatario exacto<input name="winner" maxlength="160"></label>
               <label>Municipio<input name="location" maxlength="160"></label>
+              <label>Provincia<select name="province"><option value="">Todas</option></select></label>
+              <label>Comunidad autónoma<select name="community"><option value="">Todas</option></select></label>
               <label>Ubicación publicada<input name="region_name" maxlength="160"></label>
               <label>Código NUTS<input name="nuts" maxlength="8"></label>
               <label>Código CPV<input name="cpv" maxlength="10" inputmode="numeric"></label>
@@ -75,19 +86,44 @@
                 <select name="contract_type"><option value="">Todos</option><option value="1">Suministros</option><option value="2">Servicios</option><option value="3">Obras</option></select>
               </label>
               <label>Estado publicado
-                <select name="status"><option value="">Todos</option><option value="PRE">Anuncio previo</option><option value="PUB">Publicada</option><option value="EV">Evaluación</option><option value="ADJ">Adjudicada</option><option value="RES">Resuelta</option><option value="ANUL">Anulada</option></select>
+                <select name="status"><option value="">Todos</option><option value="PRE">Anuncio previo</option><option value="PUB">Publicada</option><option value="EV">Evaluación</option><option value="ADJ">Adjudicada</option><option value="RES">Resuelta</option><option value="ANUL">Anulada</option><option value="RETIRADA_FEED">Retirada del canal</option></select>
               </label>
               <label>Código de procedimiento<input name="procedure" maxlength="12"></label>
               <label>Desde (€ sin IVA)<input name="min" maxlength="17" inputmode="decimal"></label>
               <label>Hasta (€ sin IVA)<input name="max" maxlength="17" inputmode="decimal"></label>
+              <label>Anuncio desde<input name="published_from" type="date"></label>
+              <label>Anuncio hasta<input name="published_to" type="date"></label>
+              <label>Plazo desde<input name="deadline_from" type="date"></label>
+              <label>Plazo hasta<input name="deadline_to" type="date"></label>
+              <label>Familia de producto<select name="family"><option value="">Todas</option></select></label>
+              <label>Oportunidad<select name="opportunity"><option value="">Todas</option>
+                <option value="bid">En plazo para evaluar participación</option>
+                <option value="supply">Adjudicada con indicios de suministro</option>
+              </select></label>
+              <label>Relevancia mínima<input name="min_score" type="number" min="0" max="15" value="0"></label>
             </div>
+            <details class="advanced weights">
+              <summary>Pesos de la relevancia de iluminación</summary>
+              <p>El resultado suma el peso del título, la descripción y el CPV cuando cada uno aporta una coincidencia.</p>
+              <div class="fields">
+                <label>Título<input name="weight_title" type="number" min="0" max="5" value="3"></label>
+                <label>Descripción<input name="weight_description" type="number" min="0" max="5" value="1"></label>
+                <label>CPV<input name="weight_cpv" type="number" min="0" max="5" value="2"></label>
+              </div>
+            </details>
             <button type="submit" class="button secondary">Aplicar filtros</button>
           </details>
         </form>
+        <div class="saved-toolbar">
+          <label for="saved-search">Búsquedas guardadas</label>
+          <select id="saved-search"><option value="">Selecciona una búsqueda</option></select>
+          <button type="button" class="button secondary" id="save-search">Guardar filtros actuales</button>
+          <button type="button" class="button secondary" id="edit-search" disabled>Editar seleccionada</button>
+        </div>
         <p id="result-status" class="result-status" role="status">Cargando expedientes…</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th scope="col">Expediente</th><th scope="col">Organismo</th><th scope="col">Estado</th><th scope="col">Sin IVA</th><th scope="col">Presentación de ofertas</th></tr></thead>
+            <thead><tr><th scope="col">Expediente</th><th scope="col">Organismo</th><th scope="col">Estado</th><th scope="col">Sin IVA</th><th scope="col">Presentación de ofertas</th><th scope="col">Relevancia</th></tr></thead>
             <tbody id="results"></tbody>
           </table>
         </div>
@@ -97,11 +133,119 @@
           <button type="button" class="button secondary" id="next" disabled>Siguiente</button>
         </div>
       </section>
+      <section id="directory-panel" class="panel" aria-labelledby="directory-heading" hidden>
+        <div class="panel-head"><h2 id="directory-heading">Directorio</h2></div>
+        <form id="directory-filters">
+          <div class="fields">
+            <label>Nombre<input name="q" type="search" maxlength="160"></label>
+            <label>Comunidad autónoma<select name="community"><option value="">Todas</option></select></label>
+            <label>Ordenar por<select name="sort">
+              <option value="contracts">Número de expedientes</option><option value="amount">Importe registrado</option>
+              <option value="recent">Fecha más reciente</option><option value="name">Nombre</option>
+            </select></label>
+          </div>
+          <div class="toggles"><label><input name="lighting" type="checkbox" checked> Solo iluminación</label>
+            <button type="submit" class="button primary">Buscar</button></div>
+        </form>
+        <p id="directory-status" class="result-status" role="status"></p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Nombre publicado</th><th scope="col">Expedientes</th>
+              <th scope="col" id="directory-amount">Importe sin IVA</th><th scope="col" id="directory-date">Fecha</th>
+              <th scope="col">Zonas NUTS</th></tr></thead>
+            <tbody id="directory-results"></tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <button type="button" class="button secondary" id="directory-prev" disabled>Anterior</button>
+          <span id="directory-page"></span>
+          <button type="button" class="button secondary" id="directory-next" disabled>Siguiente</button>
+        </div>
+      </section>
+      <section id="alerts-panel" class="panel" aria-labelledby="alerts-heading" hidden>
+        <div class="panel-head"><h2 id="alerts-heading">Notificaciones de búsquedas guardadas</h2></div>
+        <div class="saved-toolbar"><label><input id="alerts-unread" type="checkbox"> Solo sin leer</label>
+          <a href="#licitaciones">Configurar en el buscador</a></div>
+        <p id="alerts-status" class="result-status" role="status"></p>
+        <ul class="alert-list" id="alerts-results"></ul>
+      </section>
+      <section id="commercial-panel" class="panel" aria-labelledby="commercial-heading" hidden>
+        <div class="panel-head"><h2 id="commercial-heading">Oportunidades guardadas</h2></div>
+        <dl id="commercial-summary" class="detail-data commercial-summary" aria-label="Resumen de seguimiento"></dl>
+        <form id="commercial-filters">
+          <div class="fields">
+            <label>Expediente, empresa o responsable<input name="q" type="search" maxlength="160"></label>
+            <label>Tipo<select name="kind"><option value="">Todos</option></select></label>
+            <label>Estado<select name="state"><option value="">Todos</option></select></label>
+          </div>
+          <button type="submit" class="button primary">Buscar</button>
+        </form>
+        <p id="commercial-status" class="result-status" role="status"></p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Oportunidad</th><th scope="col">Estado</th><th scope="col">Responsable</th>
+              <th scope="col">Próximo seguimiento</th><th scope="col">Tareas pendientes</th></tr></thead>
+            <tbody id="commercial-results"></tbody>
+          </table>
+        </div>
+        <div class="pagination">
+          <button type="button" class="button secondary" id="commercial-prev" disabled>Anterior</button>
+          <span id="commercial-page"></span>
+          <button type="button" class="button secondary" id="commercial-next" disabled>Siguiente</button>
+        </div>
+      </section>
+      <section id="statistics-panel" class="panel" aria-labelledby="statistics-heading" hidden>
+        <div class="panel-head"><h2 id="statistics-heading">Actividad de los expedientes importados</h2></div>
+        <form id="statistics-filters">
+          <div class="fields">
+            <label>Anuncio desde<input name="published_from" type="date"></label>
+            <label>Anuncio hasta<input name="published_to" type="date"></label>
+          </div>
+          <div class="toggles"><label><input name="lighting" type="checkbox" checked> Solo iluminación</label>
+            <button type="submit" class="button primary">Aplicar filtros</button></div>
+        </form>
+        <p id="statistics-status" class="result-status" role="status"></p>
+        <dl id="statistics-summary" class="detail-data commercial-summary"></dl>
+        <div class="table-wrap">
+          <table>
+            <caption>Expedientes por mes de anuncio (hasta 24 meses con datos)</caption>
+            <thead><tr><th scope="col">Mes</th><th scope="col">Expedientes</th>
+              <th scope="col">Con importe en euros</th><th scope="col">Presupuesto acumulado sin IVA</th></tr></thead>
+            <tbody id="statistics-months"></tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table class="statistics-regions">
+            <caption>Expedientes por comunidad autónoma</caption>
+            <thead><tr><th scope="col">Comunidad</th><th scope="col">Expedientes</th><th scope="col">Proporción</th></tr></thead>
+            <tbody id="statistics-regions"></tbody>
+          </table>
+        </div>
+      </section>
     </section>
   </main>
   <dialog id="detail" aria-labelledby="detail-title">
     <div class="dialog-head"><h2 id="detail-title">Expediente</h2><button id="close" type="button" class="button secondary">Cerrar</button></div>
     <div id="detail-content" aria-live="polite"></div>
+  </dialog>
+  <dialog id="saved-dialog" aria-labelledby="saved-title">
+    <div class="dialog-head"><h2 id="saved-title">Guardar búsqueda</h2>
+      <button id="saved-close" type="button" class="button secondary">Cerrar</button></div>
+    <form id="saved-form">
+      <div class="fields"><label>Nombre de la búsqueda
+        <input id="saved-name" maxlength="80" required></label></div>
+      <fieldset><legend>Alertas de nuevas sincronizaciones</legend><div class="fields" id="alert-kinds"></div></fieldset>
+      <p role="status" id="saved-status"></p>
+      <div class="toggles">
+        <button type="submit" class="button primary">Guardar</button>
+        <button type="button" class="button secondary" id="delete-search" hidden>Eliminar búsqueda</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="commercial-dialog" aria-labelledby="commercial-title">
+    <div class="dialog-head"><h2 id="commercial-title">Seguimiento</h2>
+      <button id="commercial-close" type="button" class="button secondary">Cerrar</button></div>
+    <div id="commercial-detail"></div>
   </dialog>
 </body>
 </html>

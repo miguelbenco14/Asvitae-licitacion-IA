@@ -6,7 +6,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from backend import db
+from backend import commercial, db, directory, statistics
 from backend.__main__ import backup
 from backend.server import Handler, ThreadingHTTPServer, parse_filters
 from collectors.import_feed import SafeRedirect, run
@@ -29,6 +29,8 @@ def example(update="2026-07-18T10:00:00+02:00", state="PUB", amount="10024.01", 
       <ProcurementProject>
         <BudgetAmount><TaxExclusiveAmount currencyID="EUR">{amount}</TaxExclusiveAmount></BudgetAmount>
         <RequiredCommodityClassification><ItemClassificationCode>45316110</ItemClassificationCode></RequiredCommodityClassification>
+        <RealizedLocation><CountrySubentityCode>ES432</CountrySubentityCode>
+          <Address><CityName>Municipio de prueba</CityName></Address></RealizedLocation>
       </ProcurementProject>
       <TenderingProcess><TenderSubmissionDeadlinePeriod><EndDate>{end}</EndDate><EndTime>23:59:00</EndTime></TenderSubmissionDeadlinePeriod></TenderingProcess>
       <LegalDocumentReference><ID>PCAP de prueba</ID><Attachment><ExternalReference><URI>https://contrataciondelestado.es/pcap</URI></ExternalReference></Attachment></LegalDocumentReference>
@@ -137,6 +139,96 @@ class CoreTests(unittest.TestCase):
         with db.connect(target) as copy:
             self.assertEqual(copy.execute("SELECT count(*) FROM tender").fetchone()[0], 1)
 
+    def test_synonyms_dates_geography_and_weighted_search(self):
+        publication = example().replace("Prueba artificial de alumbrado", "Prueba d’enllumenat públic")
+        self.ingest({FEED_URL: page(publication)})
+        query = ("q=alumbrado+p%C3%BAblico&community=ES43&province=ES432&family=vial"
+                 "&published_from=2026-07-14&published_to=2026-07-14"
+                 "&deadline_from=2026-07-30&deadline_to=2026-07-30")
+        matches = self.list(query)
+        item = matches["items"][0]
+        self.assertEqual(item["province"], "Cáceres")
+        self.assertEqual(item["publication_date"], "2026-07-14")
+        self.assertEqual(item["relevance"]["score"], 5)
+        self.assertEqual(self.list(query + "&synonyms=0")["total"], 0)
+        self.assertEqual(self.list(query + "&weight_cpv=0&min_score=4")["total"], 0)
+        self.assertEqual(self.list(query + "&weight_cpv=0&min_score=3")["total"], 1)
+        self.assertEqual(self.list("published_to=2026-07-13")["total"], 0)
+        with self.assertRaises(ValueError):
+            parse_filters("deadline_to=2026-02-29")
+
+    def test_statistics_count_each_tender_once_and_use_announcement_month(self):
+        first = example(amount="12.34")
+        latest = example(update="2026-09-10T10:00:00+02:00", amount="40.05")
+        self.ingest({FEED_URL: page(latest, PAGE_2), PAGE_2: page(first)})
+        stats = statistics.overview(self.path, "published_from=2026-07-14")
+        self.assertEqual(stats["totals"]["contracts"], 1)
+        self.assertEqual(stats["totals"]["net"], "4005")
+        self.assertEqual(stats["months"][0]["month"], "2026-07")
+        self.assertEqual(stats["regions"], [{"name": "Extremadura", "contracts": 1}])
+        self.assertEqual(statistics.overview(self.path, "published_from=2026-09-02")["totals"]["contracts"], 0)
+
+    def test_alerts_use_saved_filters_and_reimport_is_idempotent(self):
+        self.ingest({FEED_URL: page(example())})
+        query = "province=ES432"
+        kinds = ["new", "deadline_extended", "withdrawn"]
+        saved = db.save_search(self.path, {"name": "Prueba de alertas", "query": query, "alert_kinds": kinds})
+        self.assertEqual(db.notifications(self.path, False)["unread"], 0)
+        updated = example(update="2026-07-20T10:00:00+02:00", end="2026-07-31")
+        recent_id = "urn:asvitae:prueba:2"
+        new = updated.replace(IDENTIFIER, recent_id)
+        sample = {FEED_URL: page(updated + new)}
+        self.ingest(sample)
+        self.ingest(sample)
+        items = db.notifications(self.path, True)["items"]
+        self.assertCountEqual([row["kind"] for row in items], ["new", "deadline_extended"])
+        self.assertTrue(db.read_alert(self.path, items[0]["id"]))
+        self.assertEqual(db.notifications(self.path, True)["unread"], 1)
+        withdrawal = f'<at:deleted-entry ref="{recent_id}" when="2026-07-21T08:00:00Z"/>'
+        self.ingest({FEED_URL: page(withdrawal)})
+        self.assertEqual(db.notifications(self.path, True)["unread"], 2)
+        self.assertTrue(db.delete_search(self.path, saved))
+        self.assertEqual(db.notifications(self.path, False)["items"], [])
+
+    def test_directory_keeps_award_values_and_counts_distinct_tenders(self):
+        wins = """
+        <TenderResult><AwardDate>2026-07-18</AwardDate>
+          <WinningParty><PartyName><Name>Empresa artificial</Name></PartyName></WinningParty>
+          <AwardedTenderedProject><ProcurementProjectLotID>1</ProcurementProjectLotID>
+            <LegalMonetaryTotal><TaxExclusiveAmount currencyID="EUR">12.34</TaxExclusiveAmount></LegalMonetaryTotal>
+          </AwardedTenderedProject></TenderResult>
+        """
+        source = example(state="ADJ").replace("</ContractFolderStatus>", wins + wins + "</ContractFolderStatus>")
+        self.ingest({FEED_URL: page(source)})
+        entry = directory.page(self.path, "companies", "q=artificial&community=ES43&sort=amount")["items"][0]
+        self.assertEqual((entry["contracts"], entry["amount_count"], entry["amount"]), (1, 1, "1234"))
+        buyer = directory.page(self.path, "buyers", "province=ES432")["items"][0]
+        self.assertEqual((buyer["contracts"], buyer["amount"]), (1, "1002401"))
+        self.assertEqual(self.list("winner=Empresa+artificial&awarded=1")["total"], 1)
+        self.assertEqual(self.list("opportunity=supply")["total"], 1)
+        self.assertEqual(self.list("opportunity=bid")["total"], 0)
+        tender = self.list("awarded=1")["items"][0]
+        supply = {"tender_id": tender["id"], "kind": "supply", "company": " Empresa artificial "}
+        saved, created = commercial.create(self.path, supply)
+        self.assertTrue(created)
+        self.assertEqual(commercial.create(self.path, supply), (saved, False))
+        with self.assertRaises(ValueError):
+            commercial.create(self.path, {**supply, "company": "Empresa sin adjudicación"})
+        self.assertTrue(commercial.update(self.path, saved, {
+            "state": "contact_pending", "owner": "Persona de prueba", "follow_up": "2026-07-26",
+            "note": "Nota artificial para probar el seguimiento.",
+        }))
+        task = commercial.add_task(self.path, saved, {"title": "Preparar ficha", "owner": "", "due": "2026-07-24"})
+        item = commercial.detail(self.path, saved)
+        self.assertEqual(item["pending"], 1)
+        self.assertEqual(item["activity"][0]["kind"], "note")
+        self.assertEqual(item["activity"][1]["value"], "contact_pending")
+        self.assertFalse(commercial.set_task(self.path, saved + 1, task, {"complete": True}))
+        self.assertTrue(commercial.set_task(self.path, saved, task, {"complete": True}))
+        self.assertEqual(commercial.detail(self.path, saved)["pending"], 0)
+        self.assertTrue(commercial.set_task(self.path, saved, task, {"complete": False}))
+        self.assertEqual(commercial.listing(self.path, "kind=supply&state=contact_pending&q=Artificial")["total"], 1)
+
     def test_local_http_routes_and_origin_checks(self):
         self.ingest({FEED_URL: page(example())})
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -159,6 +251,27 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(connection.getresponse().status, 403)
         connection.request("GET", "/api/overview", headers={"Sec-Fetch-Site": "cross-site"})
         self.assertEqual(connection.getresponse().status, 403)
+        settings = json.dumps({"name": "Prueba HTTP", "query": "province=ES432", "alert_kinds": ["new"]})
+        connection.request("POST", "/api/saved-searches", settings, {"Content-Type": "application/json"})
+        self.assertEqual(connection.getresponse().status, 403)
+        origin = f"http://127.0.0.1:{server.server_port}"
+        headers = {"Content-Type": "application/json", "Origin": origin}
+        connection.request("POST", "/api/saved-searches", settings, headers)
+        response = connection.getresponse()
+        self.assertEqual(response.status, 201)
+        search_id = json.load(response)["id"]
+        connection.request("GET", "/api/saved-searches")
+        self.assertEqual(json.load(connection.getresponse())[0]["id"], search_id)
+        connection.request("DELETE", f"/api/saved-searches/{search_id}", headers={"Origin": origin})
+        self.assertEqual(json.load(connection.getresponse()), {"deleted": True})
+        tender = self.list()["items"][0]["id"]
+        connection.request("POST", "/api/commercial",
+                           json.dumps({"tender_id": tender, "kind": "bid", "company": ""}), headers)
+        response = connection.getresponse()
+        self.assertEqual(response.status, 201)
+        record = json.load(response)["id"]
+        connection.request("GET", f"/api/commercial/{record}")
+        self.assertEqual(json.load(connection.getresponse())["kind"], "bid")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from backend import alerts, search
 from backend.lighting import normalize
 from collectors.placsp import utc_string
 
@@ -63,7 +64,19 @@ def cents(amount):
 
 
 def store(database, rows, page_url, retrieved):
+    monitors = alerts.enabled(database)
+    if monitors:
+        search.register(database)
     for row in rows:
+        older = database.execute(f"""
+            SELECT id, updated, payload, {ACTIVE} AS active FROM tender WHERE source=? AND entry_id=?
+        """, (SOURCE, row["entry_id"])).fetchone() if monitors else None
+        kinds, previous_matches = set(), set()
+        if monitors and (older is None or row["updated"] > older["updated"]):
+            kinds = alerts.events(json.loads(older["payload"]) if older else None, row)
+            if older and older["active"]:
+                previous_matches = alerts.matched(database, monitors, older["id"], kinds,
+                                                  retrieved, ACTIVE, OPEN_STATES[0])
         payload = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(payload.encode()).hexdigest()
         search_text = " ".join(normalize(row[key]) for key in
@@ -80,17 +93,42 @@ def store(database, rows, page_url, retrieved):
         """, (SOURCE, row["entry_id"], row["updated"], row["status"], row["deadline_at"],
               cents(row["net_budget"]), bool(row["lighting"]), any(a["winner"] for a in row["awards"]),
               search_text, payload))
-        tender_id = database.execute(
-            "SELECT id FROM tender WHERE source=? AND entry_id=?", (SOURCE, row["entry_id"])
-        ).fetchone()["id"]
+        stored = database.execute(
+            f"SELECT id, {ACTIVE} AS active FROM tender WHERE source=? AND entry_id=?", (SOURCE, row["entry_id"])
+        ).fetchone()
         database.execute("""
             INSERT INTO tender_revision (tender_id, updated, hash, payload, source_url, retrieved)
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (tender_id, updated, hash) DO NOTHING
-        """, (tender_id, row["updated"], digest, payload, page_url, retrieved))
+        """, (stored["id"], row["updated"], digest, payload, page_url, retrieved))
+        if kinds and stored["active"]:
+            matches = previous_matches | alerts.matched(database, monitors, stored["id"], kinds,
+                                                       retrieved, ACTIVE, OPEN_STATES[0])
+            alerts.record(database, matches, stored["id"], row["updated"], row["title"], retrieved)
 
 
-def enrich(record, reference):
+def store_withdrawals(database, withdrawals, page_url, retrieved):
+    if not withdrawals:
+        return
+    monitors = alerts.enabled(database)
+    if monitors:
+        search.register(database)
+    for entry_id, updated in withdrawals:
+        current = database.execute(f"""
+            SELECT id, json_extract(payload, '$.title') AS title FROM tender
+            WHERE entry_id = ? AND updated <= ? AND {ACTIVE}
+        """, (entry_id, updated)).fetchone() if monitors else None
+        matches = alerts.matched(database, monitors, current["id"], {"withdrawn"}, retrieved,
+                                 ACTIVE, OPEN_STATES[0]) if current else set()
+        database.execute("""
+            INSERT INTO tender_withdrawal (entry_id, updated, source_url, retrieved)
+            VALUES (?, ?, ?, ?) ON CONFLICT (entry_id, updated) DO NOTHING
+        """, (entry_id, updated, page_url, retrieved))
+        if matches:
+            alerts.record(database, matches, current["id"], updated, current["title"], retrieved)
+
+
+def enrich(record, reference, weights=search.WEIGHTS):
     row = json.loads(record["payload"])
     row["id"] = record["id"]
     row["source"] = SOURCE
@@ -98,46 +136,16 @@ def enrich(record, reference):
         row["status"] = "RETIRADA_FEED"
     row["in_time"] = (row["status"] in OPEN_STATES and row["deadline_at"] is not None
                       and row["deadline_at"] > reference)
-    return row
+    return search.display_fields(row, weights)
 
 
 def listing(path, filters):
     reference = now()
-    clauses, params = [], []
-    if filters["lighting"]:
-        clauses.append("lighting = 1")
-    if filters["awarded"]:
-        clauses.append("has_winner = 1")
-        clauses.append(ACTIVE)
-    if filters["open"]:
-        clauses.append("status = ? AND deadline_at > ?")
-        clauses.append(ACTIVE)
-        params.extend((OPEN_STATES[0], reference))
-    for word in normalize(filters["q"]).split():
-        clauses.append("instr(search_text, ?) > 0")
-        params.append(word)
-    for column in ("buyer", "location", "region_name", "nuts"):
-        if filters[column]:
-            clauses.append("instr(fold(json_extract(payload, ?)), ?) > 0")
-            params.extend((f"$.{column}", normalize(filters[column])))
-    for column in ("contract_type", "procedure"):
-        if filters[column]:
-            clauses.append("json_extract(payload, ?) = ?")
-            params.extend((f"$.{column}", filters[column]))
-    if filters["status"]:
-        clauses.append("status = ?")
-        params.append(filters["status"])
-    if filters["cpv"]:
-        clauses.append("EXISTS (SELECT 1 FROM json_each(tender.payload, '$.cpvs') WHERE value LIKE ?)")
-        params.append(filters["cpv"] + "%")
-    for key, op in (("min", ">="), ("max", "<=")):
-        if filters[key] is not None:
-            clauses.append(f"net_eur_cents {op} ?")
-            params.append(filters[key])
+    clauses, params = search.criteria(filters, reference, ACTIVE, OPEN_STATES[0])
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     page_size = 25
     with connect(path) as database:
-        database.create_function("fold", 1, normalize, deterministic=True)
+        search.register(database)
         database.execute("BEGIN")
         total = database.execute("SELECT count(*) FROM tender" + where, params).fetchone()[0]
         rows = database.execute(
@@ -145,7 +153,7 @@ def listing(path, filters):
             + " ORDER BY updated DESC, id DESC LIMIT ? OFFSET ?",
             (*params, page_size, (filters["page"] - 1) * page_size),
         ).fetchall()
-    return {"items": [enrich(row, reference) for row in rows], "total": total, "page_size": page_size}
+    return {"items": [enrich(row, reference, filters["weights"]) for row in rows], "total": total, "page_size": page_size}
 
 
 def detail(path, record_id):
@@ -195,3 +203,56 @@ def overview(path):
         """, (OPEN_STATES[0], now())).fetchone()
         latest = database.execute("SELECT * FROM import_run ORDER BY id DESC LIMIT 1").fetchone()
     return {**dict(row), "last_import": dict(latest) if latest else None}
+
+
+def saved_searches(path):
+    with connect(path) as database:
+        rows = database.execute("SELECT id, name, query, alert_kinds FROM saved_search ORDER BY name").fetchall()
+    return [{**dict(row), "alert_kinds": json.loads(row["alert_kinds"])} for row in rows]
+
+
+def save_search(path, payload, search_id=None):
+    fields = (*alerts.validate(payload), now())
+    with connect(path) as database:
+        database.execute("BEGIN IMMEDIATE")
+        try:
+            if search_id is None:
+                total = database.execute("SELECT count(*) FROM saved_search").fetchone()[0]
+                if total >= 50:
+                    raise ValueError("Se pueden guardar hasta 50 búsquedas")
+                search_id = database.execute(
+                    "INSERT INTO saved_search (name, query, alert_kinds, updated) VALUES (?, ?, ?, ?)", fields
+                ).lastrowid
+            elif not database.execute(
+                "UPDATE saved_search SET name=?, query=?, alert_kinds=?, updated=? WHERE id=?", (*fields, search_id)
+            ).rowcount:
+                return None
+        except sqlite3.IntegrityError as error:
+            if error.sqlite_errorname != "SQLITE_CONSTRAINT_UNIQUE":
+                raise
+            raise ValueError("Ya existe una búsqueda con ese nombre") from error
+    return search_id
+
+
+def delete_search(path, search_id):
+    with connect(path) as database:
+        return database.execute("DELETE FROM saved_search WHERE id=?", (search_id,)).rowcount == 1
+
+
+def notifications(path, unread_only):
+    restriction = " WHERE a.read_at IS NULL" if unread_only else ""
+    with connect(path) as database:
+        database.execute("BEGIN")
+        count = database.execute("SELECT count(*) FROM search_alert WHERE read_at IS NULL").fetchone()[0]
+        rows = database.execute("""
+            SELECT a.id, a.tender_id, a.title, a.kind, a.created, a.read_at, s.name
+            FROM search_alert a JOIN saved_search s ON s.id = a.search_id
+        """ + restriction + " ORDER BY a.created DESC, a.id DESC LIMIT 100").fetchall()
+    return {"items": [dict(row) for row in rows], "unread": count}
+
+
+def read_alert(path, alert_id):
+    with connect(path) as database:
+        return database.execute(
+            "UPDATE search_alert SET read_at=coalesce(read_at, ?) WHERE id=?", (now(), alert_id)
+        ).rowcount == 1
